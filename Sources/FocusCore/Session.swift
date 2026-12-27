@@ -1,0 +1,78 @@
+import Foundation
+
+public enum Phase: String, Codable, Sendable { case focus, rest }
+
+/// What a session does: alternate focus and breaks until stopped, or block once for a fixed time.
+public enum Plan: Codable, Equatable, Sendable {
+    case pomodoro(focus: TimeInterval, rest: TimeInterval)
+    case block(TimeInterval)
+
+    public static let short = Plan.pomodoro(focus: 25 * 60, rest: 5 * 60)
+    public static let long = Plan.pomodoro(focus: 50 * 60, rest: 10 * 60)
+    public static func hours(_ hours: Double) -> Plan { .block(hours * 3600) }
+
+    var focusLength: TimeInterval {
+        switch self {
+        case .pomodoro(let focus, _): focus
+        case .block(let length): length
+        }
+    }
+}
+
+/// A running session.
+public struct Session: Codable, Sendable {
+    public enum Event: Sendable { case phaseChanged, finished }
+
+    public let plan: Plan
+    public private(set) var phase = Phase.focus
+    public private(set) var completedFocusPhases = 0
+    /// When the current phase ends.
+    public private(set) var end: Date
+    private var lastTick: Date
+
+    public init(plan: Plan, start: Date) {
+        self.plan = plan
+        end = start + plan.focusLength
+        lastTick = start
+    }
+
+    /// Full length of the current phase in seconds.
+    public var phaseLength: TimeInterval {
+        if case .pomodoro(_, let rest) = plan, phase == .rest { return rest }
+        return plan.focusLength
+    }
+
+    /// Whether a session saved before a crash or force quit should continue.
+    /// A fixed block continues until its end time, Pomodoro only within 30 minutes.
+    public func canResume(_ now: Date) -> Bool {
+        if case .block = plan { return now < end }
+        return now.timeIntervalSince(lastTick) < 30 * 60
+    }
+
+    /// Seconds left in the current phase.
+    public func remaining(_ now: Date) -> TimeInterval { max(0, end.timeIntervalSince(now)) }
+
+    /// Advances the clock and reports a phase change or the end of the session.
+    /// Pomodoro time stops while the Mac sleeps. A fixed block keeps its end time.
+    /// Setting the clock back never makes either of them longer.
+    public mutating func tick(_ now: Date) -> Event? {
+        let gap = now.timeIntervalSince(lastTick)
+        lastTick = now
+        if case .pomodoro = plan, gap > 30 { end += gap }
+        if gap < 0 { end += gap }
+        guard now >= end else { return nil }
+        guard case .pomodoro(let focus, let rest) = plan else { return .finished }
+        if phase == .focus { completedFocusPhases += 1 }
+        phase = phase == .focus ? .rest : .focus
+        end = now + (phase == .focus ? focus : rest)
+        return .phaseChanged
+    }
+}
+
+/// Formats seconds as m:ss or h:mm:ss, rounded up so 0:00 only shows at the very end.
+public func timeText(_ seconds: TimeInterval) -> String {
+    let s = Int(max(0, seconds).rounded(.up))
+    return s >= 3600
+        ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
+        : String(format: "%d:%02d", s / 60, s % 60)
+}
