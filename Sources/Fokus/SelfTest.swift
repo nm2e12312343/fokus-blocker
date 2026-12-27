@@ -26,36 +26,96 @@ private func exampleStore() -> UserDefaults {
     return store
 }
 
-/// Draws the window states as PNG files without blocking anything.
+/// Draws every window state in light and dark as PNG files without blocking anything.
 @MainActor
 func renderImages(to folder: String) -> Never {
-    let hours = FocusModel(store: freshStore())
-    hours.mode = .hours
-    let settings = FocusModel(store: freshStore())
-    settings.page = .settings
-    let stats = FocusModel(store: exampleStore())
-    stats.page = .stats
-    stats.statsWeek = true
-    let running = Session(plan: .hours(2), start: Date() - 1200)
+    func model(_ change: (FocusModel) -> Void) -> AnyView {
+        let model = FocusModel(store: freshStore())
+        change(model)
+        return AnyView(FocusView(model: model))
+    }
+    func running(_ plan: Plan, after seconds: TimeInterval, paused: Bool = false) -> AnyView {
+        let start = Calendar.current.date(bySettingHour: 10, minute: 10, second: 0, of: Date())!
+        var session = Session(plan: plan, start: start)
+        var now = start
+        while now < start + seconds { now += 10; _ = session.tick(now) }
+        if paused { session.pause(now) }
+        return AnyView(RunningView(session: session, now: now, openBreaks: true, holdSeconds: 5,
+                                   showApps: {}, togglePause: {}, stop: {}).padding(16).frame(width: FocusView.width).tint(.blue))
+    }
     let views: [(String, AnyView)] = [
-        ("setup", AnyView(FocusView(model: hours))),
-        ("running", AnyView(RunningView(session: running, remaining: running.remaining(Date()), openBreaks: false,
-                                        holdSeconds: 5, stop: {}).padding(16).frame(width: 320))),
-        ("settings", AnyView(FocusView(model: settings))),
-        ("statistics", AnyView(FocusView(model: stats))),
+        ("setup", model { $0.mode = .hours }),
+        ("pomodoro", model { _ in }),
+        ("deepwork", model { $0.mode = .long }),
+        ("invalid", model { $0.mode = .hours; $0.type("nonsense", in: .duration) }),
+        ("running", running(.short, after: 400)),
+        ("running-block", running(.hours(4), after: 1300)),
+        ("paused", running(.short, after: 400, paused: true)),
+        ("break", running(.short, after: 1600)),
+        ("apps", model { $0.page = .apps }),
+        ("apps-locked", AnyView(FocusView(model: {
+            let m = FocusModel(store: freshStore(), testRule: { _ in true }) // Blocks nothing.
+            m.start(.short)
+            m.page = .apps
+            return m
+        }()))),
+        ("settings", model { $0.page = .settings }),
+        ("empty-statistics", model { $0.page = .stats }),
+        ("statistics", AnyView(FocusView(model: {
+            let m = FocusModel(store: exampleStore())
+            m.page = .stats
+            m.statsWeek = true
+            return m
+        }()))),
     ]
     for (name, view) in views {
-        let host = NSHostingView(rootView: view.background(Color.panel))
-        let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize), styleMask: [.borderless],
-                              backing: .buffered, defer: false)
-        window.appearance = NSAppearance(named: .darkAqua)
-        window.contentView = host
-        host.layoutSubtreeIfNeeded()
-        guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { continue }
-        host.cacheDisplay(in: host.bounds, to: rep)
-        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(folder)/\(name).png"))
+        for (suffix, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+            let host = NSHostingView(rootView: view.background(Color(nsColor: .windowBackgroundColor)))
+            let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize), styleMask: [.borderless],
+                                  backing: .buffered, defer: false)
+            NSApp.appearance = NSAppearance(named: appearance)
+            window.contentView = host
+            host.layoutSubtreeIfNeeded()
+            window.setFrameOrigin(NSPoint(x: -6000, y: -6000))
+            window.orderFrontRegardless()
+            RunLoop.main.run(until: Date() + 0.4)
+            writePNG(capture(window), to: "\(folder)/\(name)-\(suffix).png")
+            window.orderOut(nil)
+        }
     }
     exit(0)
+}
+
+/// Takes a picture of one of our own windows, the way the screen would show it. Needs no permission.
+@MainActor
+private func capture(_ window: NSWindow) -> CGImage? {
+    typealias Capture = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
+    guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage") else { return nil }
+    let onlyThisWindow: UInt32 = 1 << 3, withoutFrameInFullResolution: UInt32 = 1 << 0 | 1 << 3
+    return unsafeBitCast(symbol, to: Capture.self)(.null, onlyThisWindow, UInt32(window.windowNumber), withoutFrameInFullResolution)?
+        .takeRetainedValue()
+}
+
+/// Draws the app icon in all sizes that iconutil expects.
+@MainActor
+func renderIcon(to folder: String) -> Never {
+    for points in [16, 32, 128, 256, 512] {
+        for scale in [1, 2] {
+            let renderer = ImageRenderer(content: AppIcon(size: CGFloat(points * scale)))
+            writePNG(renderer.cgImage, to: "\(folder)/icon_\(points)x\(points)\(scale == 2 ? "@2x" : "").png")
+        }
+    }
+    exit(0)
+}
+
+/// Writes only the pixels in sRGB, without the color profile or any details of this Mac's display.
+private func writePNG(_ image: CGImage?, to path: String) {
+    guard let image, let space = CGColorSpace(name: CGColorSpace.sRGB),
+          let context = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+    context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+    guard let result = context.makeImage() else { return }
+    try? NSBitmapImageRep(cgImage: result).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
 }
 
 /// Drives the window with mouse events, off screen, and checks the flow. Blocks no real app.
@@ -64,6 +124,7 @@ func selfTest() -> Never {
     let store = freshStore()
     var idle = 0.0
     let model = FocusModel(store: store, testRule: { $0 != "local.fokus.dummy" }, idleTime: { idle })
+    model.sounds = false // Tests run many short phases, so they stay silent.
     var failures = 0
 
     func wait(_ s: TimeInterval) {
@@ -85,6 +146,7 @@ func selfTest() -> Never {
     window.orderFrontRegardless()
     fit()
 
+    let startButton: CGFloat = 234, right: CGFloat = 250
     /// Presses the point `x`, `top` points below the upper edge, for `duration` seconds.
     func press(x: CGFloat = 160, top: CGFloat, duration: TimeInterval = 0.1) {
         let point = NSPoint(x: x, y: host.frame.height - top)
@@ -98,24 +160,42 @@ func selfTest() -> Never {
         fit()
     }
 
-    press(top: 150)
+    check("breaks are open by default", model.openBreaks)
+    press(x: right, top: startButton)
     check("start button starts 25/5 and blocks", model.session?.plan == .short && model.isBlocking)
     model.remove("com.apple.Preview")
     check("list is locked during a session", model.allowList.allows("com.apple.Preview"))
-    let holdButton = host.frame.height - 35
-    press(top: holdButton, duration: 2)
+    let holdButton = startButton
+    let left: CGFloat = 50
+    press(x: right, top: startButton)
+    let frozen = model.remaining
+    wait(1.2)
+    check("pause button stops the time and opens the apps", model.session?.isPaused == true && !model.isBlocking
+        && abs(model.remaining - frozen) < 0.01)
+    model.openBreaks = false
+    wait(0.7)
+    check("pause without open apps keeps blocking", model.session?.isPaused == true && model.isBlocking)
+    model.openBreaks = true
+    let countedBefore = model.history.total(1, until: Date()).focus
+    wait(1.2)
+    check("a pause does not count as focus time", abs(model.history.total(1, until: Date()).focus - countedBefore) < 0.01)
+    press(x: right, top: startButton)
+    wait(0.8)
+    check("resume continues where it stopped", model.session?.isPaused == false && model.isBlocking
+        && model.remaining < frozen && frozen - model.remaining < 3)
+    press(x: left, top: holdButton, duration: 2)
     check("holding 2 seconds does not end it", model.session != nil && model.isBlocking)
-    press(top: holdButton, duration: 5.5)
+    press(x: left, top: holdButton, duration: 5.5)
     check("holding 5 seconds ends it", model.session == nil && !model.isBlocking)
 
     model.type("1.5", in: .duration)
-    press(x: 255, top: 86)
-    check("third tile selects hours mode", model.mode == .hours)
+    press(x: 240, top: 32)
+    check("third choice selects nonstop mode", model.mode == .hours)
     fit()
     /// Types into the nth text field the way a user would.
     func enter(_ text: String, field: Int) {
         func all(_ v: NSView) -> [NSTextField] { v.subviews.flatMap { ($0 as? NSTextField).map { $0.isEditable ? [$0] : [] } ?? all($0) } }
-        let fields = all(host).sorted { $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX }
+        let fields = all(host).sorted { $0.convert($0.bounds, to: nil).maxY > $1.convert($1.bounds, to: nil).maxY }
         guard fields.count == 2 else { return check("two time fields", false) }
         window.makeFirstResponder(fields[field])
         fields[field].currentEditor()?.selectAll(nil)
@@ -132,10 +212,15 @@ func selfTest() -> Never {
     enter("1.5", field: 0)
     check("typed duration sets the length", model.blockField == .duration && model.blockLength() == 5400)
     model.step(1)
-    check("arrows still work", model.blockLength() == 7200)
+    check("stepping still works", model.blockLength() == 7200)
+    press(x: 270, top: 105)
+    check("plus button adds 30 minutes", model.blockLength() == 9000)
+    press(x: 30, top: 105)
+    check("minus button takes 30 minutes", model.blockLength() == 7200)
+
     model.type("1.5", in: .duration)
     fit()
-    press(top: 226)
+    press(x: right, top: startButton)
     check("hours mode starts for 1.5 h and blocks", model.session?.plan == .block(5400) && model.isBlocking)
     model.stop()
     model.start(.block(2))

@@ -5,47 +5,79 @@ import SwiftUI
 @MainActor
 final class Curtain {
     private let goBack: @MainActor () -> Void
-    private var windows: [NSPanel] = []
+    private let frames: @MainActor () -> [NSRect]
+    private(set) var windows: [NSPanel] = []
+    private var observer: NSObjectProtocol?
     var isVisible: Bool { !windows.isEmpty }
 
-    init(goBack: @escaping @MainActor () -> Void) { self.goBack = goBack }
+    /// `frames` are the areas to cover. Tests move them off screen.
+    init(goBack: @escaping @MainActor () -> Void,
+         frames: @escaping @MainActor () -> [NSRect] = { NSScreen.screens.map(\.frame) }) {
+        self.goBack = goBack
+        self.frames = frames
+    }
 
     /// Shows or removes the curtain.
     func show(_ on: Bool) {
         guard on != isVisible else { return }
         if on {
-            windows = NSScreen.screens.map(makePanel)
+            windows = frames().map(makePanel)
+            // A display that is connected meanwhile gets covered too.
+            observer = NotificationCenter.default.addObserver(
+                forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.show(false); self?.show(true) }
+            }
         } else {
+            observer.map(NotificationCenter.default.removeObserver)
+            observer = nil
             windows.forEach { $0.orderOut(nil) }
             windows = []
         }
     }
 
-    /// Builds a screen-filling window that also sits above full-screen apps.
-    private func makePanel(_ screen: NSScreen) -> NSPanel {
-        let panel = NSPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
-                            backing: .buffered, defer: false)
+    /// Builds a window that also sits above full-screen apps. A click on it takes the front from the blocked app.
+    private func makePanel(_ frame: NSRect) -> NSPanel {
+        let panel = CurtainPanel(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
         // Just below the menu bar, so the session can always be ended there.
         panel.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue - 1)
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
-        panel.contentView = NSHostingView(rootView: CurtainView(goBack: goBack))
-        panel.setFrame(screen.frame, display: true)
+        panel.animationBehavior = .none
+        panel.contentView = CurtainHost(rootView: CurtainView(goBack: goBack))
+        panel.setFrame(frame, display: true)
         panel.orderFrontRegardless()
         return panel
     }
 }
 
+/// Borderless windows normally refuse keyboard focus.
+private final class CurtainPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+}
+
+/// Lets the very first click reach the button while another app is in front.
+private final class CurtainHost: NSHostingView<CurtainView> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
 private struct CurtainView: View {
     let goBack: @MainActor () -> Void
     var body: some View {
-        VStack(spacing: 16) {
-            Text("This app is blocked right now").font(.largeTitle.weight(.semibold))
-            Text("You can end the session from the menu bar.").foregroundStyle(.secondary)
-            Button("Back to work", action: goBack).controlSize(.large).buttonStyle(.borderedProminent)
+        VStack(spacing: 0) {
+            Image(systemName: "lock.fill").font(.system(size: 34, weight: .light)).foregroundStyle(.secondary).frame(height: 44)
+            Text("This app is blocked").font(.system(size: 34, weight: .light)).frame(height: 44).padding(.top, 10)
+            Text("You can end the session in the menu bar.").font(.system(size: 15)).foregroundStyle(.secondary)
+                .frame(height: 20).padding(.top, 4)
+            Button(action: goBack) {
+                Text("Back to Work").font(.system(size: 15, weight: .medium)).foregroundStyle(.white)
+                    .frame(width: 160, height: Self.buttonHeight).background(.blue, in: Capsule()).contentShape(Capsule())
+            }
+            .buttonStyle(.plain).keyboardShortcut(.defaultAction).padding(.top, 28)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(nsColor: .windowBackgroundColor))
     }
+
+    static let buttonHeight: CGFloat = 42
 }

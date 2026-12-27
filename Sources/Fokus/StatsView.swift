@@ -4,70 +4,79 @@ import SwiftUI
 /// Focus time, attempts to leave and the last seven days.
 struct StatsView: View {
     @ObservedObject var model: FocusModel
-    private var days: Int { model.statsWeek ? 7 : 1 }
 
     var body: some View {
-        let stats = model.history.total(days, until: Date())
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 4) {
-                HeaderButton(symbol: "chevron.left", label: "Back") { model.page = .setup }
-                Text("Statistics").font(.title2.weight(.bold))
+        let stats = model.history.total(model.statsWeek ? 7 : 1, until: Date())
+        VStack(spacing: 14) {
+            PageHeader(title: "Statistics") { model.page = .setup }
+            Segments(options: [("Today", false), ("7 Days", true)], selection: $model.statsWeek)
+            VStack(spacing: 0) {
+                Text(durationText(stats.active)).font(.system(size: 40, weight: .light)).monospacedDigit()
+                Text(stats.focus > 0 ? "active of \(durationText(stats.focus)) focus time" : "No focus time yet")
+                    .foregroundStyle(.secondary)
             }
-            Picker("Period", selection: $model.statsWeek) {
-                Text("Today").tag(false)
-                Text("Last 7 days").tag(true)
+            if model.history.total(7, until: Date()).focus > 0 {
+                WeekChart(days: model.history.lastDays(7, until: Date()), onlyToday: !model.statsWeek)
+                RowGroup {
+                    row("Rounds finished", "\(stats.rounds)")
+                    row("Attempts to leave", "\(stats.attemptCount)", isLast: stats.topAttempt == nil)
+                    if let top = stats.topAttempt {
+                        row("Attempts per hour", stats.attemptsPerHour.formatted(.number.precision(.fractionLength(1))))
+                        row("Most tried", "\(top.name), \(top.count)×", isLast: true)
+                    }
+                }
+                Text("Active means you used the keyboard or mouse within the last 5 minutes.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
             }
-            .pickerStyle(.segmented).labelsHidden()
-            Card {
-                Text("Active focus time").font(.subheadline).foregroundStyle(.secondary)
-                Text(durationText(stats.active)).font(.system(size: 30, weight: .semibold).monospacedDigit())
-                Text("of \(durationText(stats.focus)) in focus sessions").font(.callout).foregroundStyle(.secondary)
-            }
-            HStack(alignment: .top, spacing: 8) {
-                Card { figure("\(stats.rounds)", "rounds finished") }
-                Card { figure("\(stats.attemptCount)", stats.attemptCount == 1 ? "attempt to leave" : "attempts to leave") }
-            }
-            if let top = stats.topAttempt {
-                Text("Most tried: \(top.name) (\(top.count)×), \(stats.attemptsPerHour.formatted(.number.precision(.fractionLength(1)))) attempts per hour")
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            if model.statsWeek { WeekChart(days: model.history.lastDays(7, until: Date())) }
-            Text("Active means keyboard or mouse input within 5 minutes.").font(.caption).foregroundStyle(.secondary)
         }
     }
 
-    private func figure(_ value: String, _ label: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(value).font(.system(size: 22, weight: .semibold).monospacedDigit())
-            Text(label).font(.caption).foregroundStyle(.secondary)
+    private func row(_ label: String, _ value: String, isLast: Bool = false) -> some View {
+        Row(isLast: isLast) {
+            Text(label).frame(maxWidth: .infinity, alignment: .leading)
+            Text(value).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
         }
+        .accessibilityElement(children: .combine)
     }
 }
 
-/// One bar per day for the active focus time.
+/// One bar per day: blue is active time, the gray above it the rest of the focus time.
 private struct WeekChart: View {
+    private static let height: CGFloat = 80
     private let english = Locale(identifier: "en_US")
     let days: [(date: Date, stats: DayStats)]
+    let onlyToday: Bool
+
+    init(days: [(date: Date, stats: DayStats)], onlyToday: Bool) {
+        self.days = days
+        self.onlyToday = onlyToday
+    }
 
     var body: some View {
-        let longest = max(days.map(\.stats.active).max() ?? 0, 1)
-        Card {
-            HStack(alignment: .bottom, spacing: 8) {
-                ForEach(days, id: \.date) { day in
-                    VStack(spacing: 5) {
-                        RoundedRectangle(cornerRadius: 3)
-                            .fill(day.stats.active > 0 ? AnyShapeStyle(Color.focusTint) : AnyShapeStyle(.quaternary))
-                            .frame(height: max(3, 64 * day.stats.active / longest))
-                        Text(day.date.formatted(.dateTime.weekday(.abbreviated).locale(english))).font(.caption2).foregroundStyle(.secondary)
+        let longest = max(days.map(\.stats.focus).max() ?? 0, 1)
+        HStack(alignment: .bottom, spacing: 14) {
+            ForEach(days, id: \.date) { day in
+                let isToday = day.date == days.last?.date
+                VStack(spacing: 6) {
+                    VStack(spacing: 0) {
+                        Rectangle().fill(.tertiary).frame(height: Self.height * (day.stats.focus - day.stats.active) / longest)
+                        Rectangle().fill(.blue).frame(height: Self.height * day.stats.active / longest)
                     }
+                    .clipShape(UnevenRoundedRectangle(topLeadingRadius: 4, topTrailingRadius: 4))
                     .frame(maxWidth: .infinity)
-                    .help(durationText(day.stats.active))
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(day.date.formatted(.dateTime.weekday(.wide).locale(english)))
-                    .accessibilityValue(durationText(day.stats.active))
+                    .background(alignment: .bottom) { Rectangle().fill(.quaternary).frame(height: 1).offset(y: 1) }
+                    Text(day.date.formatted(.dateTime.weekday(.abbreviated).locale(english)))
+                        .font(.system(size: 11, weight: isToday ? .semibold : .regular))
+                        .foregroundStyle(isToday ? .primary : .secondary)
                 }
+                .opacity(onlyToday && !isToday ? 0.4 : 1)
+                .help("\(durationText(day.stats.active)) active, \(durationText(day.stats.focus)) in focus")
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(day.date.formatted(.dateTime.weekday(.wide).locale(english)))
+                .accessibilityValue(durationText(day.stats.active))
             }
-            .frame(height: 84, alignment: .bottom)
         }
+        .frame(height: Self.height + 22, alignment: .bottom)
     }
 }

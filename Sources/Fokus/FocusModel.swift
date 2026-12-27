@@ -2,7 +2,7 @@ import AppKit
 import Blocker
 import FocusCore
 
-enum Page { case setup, settings, stats }
+enum Page { case setup, apps, settings, stats }
 /// Which of the two linked fields the user typed in. The other one is calculated.
 enum BlockField: String { case duration, end }
 enum Mode: String, CaseIterable { case short, long, hours }
@@ -89,7 +89,7 @@ final class FocusModel: ObservableObject {
         mode = store.string(forKey: "mode").flatMap(Mode.init) ?? .short
         blockField = store.string(forKey: "blockField").flatMap(BlockField.init) ?? .duration
         blockText = store.string(forKey: "blockText") ?? "2 h"
-        openBreaks = store.bool(forKey: "openBreaks")
+        openBreaks = store.object(forKey: "openBreaks") as? Bool ?? true
         let savedHold = store.integer(forKey: "holdSeconds")
         holdSeconds = Self.holdChoices.contains(savedHold) ? savedHold : 5
         sounds = !store.bool(forKey: "muted")
@@ -123,7 +123,7 @@ final class FocusModel: ObservableObject {
         }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
-        blocker.start()
+        updateBlock()
     }
 
     /// Ends the session and unblocks everything.
@@ -152,7 +152,7 @@ final class FocusModel: ObservableObject {
     private func tick() {
         guard var s = session else { return }
         let now = Date()
-        if s.phase == .focus { history.addTime(now.timeIntervalSince(lastTick), idle: idleTime(), at: now) }
+        if s.phase == .focus && !s.isPaused { history.addTime(now.timeIntervalSince(lastTick), idle: idleTime(), at: now) }
         lastTick = now
         let event = s.tick(now)
         if event == .finished || (event == .phaseChanged && s.phase == .rest) { history.addRound(at: now) }
@@ -162,15 +162,34 @@ final class FocusModel: ObservableObject {
         }
         session = s
         remaining = s.remaining(now)
+        if event == .pauseEnded { play("Ping") }
         if event == .phaseChanged { play(s.phase == .rest ? "Glass" : "Ping") }
         if event != nil || now.timeIntervalSince(lastSave) > 5 { saveSession() }
-        if s.phase == .rest && openBreaks {
+        updateBlock()
+    }
+
+    /// Blocks during focus. Breaks and pauses are open, unless the user turned that off.
+    private func updateBlock() {
+        guard let session else { return }
+        if openBreaks && (session.phase == .rest || session.isPaused) {
             blocker.stop()
         } else if blocker.isActive {
             blocker.enforce()
         } else {
             blocker.start()
         }
+    }
+
+    /// Stops the time, or lets it run again.
+    func togglePause() {
+        guard var s = session, s.phase == .focus else { return }
+        tick()
+        s = session ?? s
+        s.isPaused ? s.resume(Date()) : s.pause(Date())
+        guard session != nil else { return }
+        session = s
+        saveSession()
+        updateBlock()
     }
 
     private func play(_ sound: String) { if sounds { NSSound(named: sound)?.play() } }
@@ -185,7 +204,7 @@ final class FocusModel: ObservableObject {
 
     /// Counts switching to a blocked app. Breaks do not count.
     func recordAttempt(_ name: String) {
-        if session?.phase == .focus { history.addAttempt(name, at: Date()) }
+        if let session, session.phase == .focus, !session.isPaused { history.addAttempt(name, at: Date()) }
     }
 
     private func saveApps() {
@@ -206,10 +225,11 @@ func secondsSinceInput() -> TimeInterval {
 /// Where an app is installed, or nil.
 func appURL(_ id: String) -> URL? { NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) }
 
-/// Brings Claude to the front, or Finder if Claude is not installed.
+/// Brings the given app to the front. Without one, or if it is gone, Claude, or Finder if Claude is not installed.
 @MainActor
-func bringWorkToFront() {
-    guard let url = appURL(AllowList.claudeID) ?? appURL(AllowList.finderID) else { return }
+func bringWorkToFront(_ app: NSRunningApplication?) {
+    guard let url = app?.bundleURL ?? appURL(AllowList.claudeID) ?? appURL(AllowList.finderID) else { return }
+    if NSApp.isActive, let id = Bundle(url: url)?.bundleIdentifier { NSApp.yieldActivation(toApplicationWithBundleIdentifier: id) }
     let config = NSWorkspace.OpenConfiguration()
     config.activates = true
     NSWorkspace.shared.openApplication(at: url, configuration: config)

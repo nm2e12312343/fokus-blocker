@@ -3,15 +3,18 @@
 A small macOS menu bar app that blocks everything except the apps you study or work with. Start a timer, and browsers, mail and games stay out of reach until the session is over.
 
 <p>
-  <img src="docs/setup.png" width="320" alt="Fokus window with three modes, a start button and the list of allowed apps">
-  <img src="docs/running.png" width="320" alt="Running session with a ring showing the remaining time">
-  <img src="docs/statistics.png" width="320" alt="Statistics with active focus time, finished rounds, attempts to leave and a bar chart for the last seven days">
+  <img src="docs/setup.png" width="270" alt="Fokus window with three modes, a large 25:00, and round buttons for apps and start">
+  <img src="docs/running.png" width="270" alt="Running session with the remaining time, the time of the next break, a bar that empties, and round buttons to end or pause">
+  <img src="docs/statistics.png" width="270" alt="Statistics with active focus time, a bar chart for the last seven days, finished rounds and attempts to leave">
 </p>
 
 ## What it does
 
 - **Allow list instead of block list.** Only the apps you pick stay usable. By default these are Claude, Finder, Preview, ChatGPT and Perplexity, as far as they are installed.
 - **Three modes.** Pomodoro with 25/5 or 50/10 minutes, repeating until you stop, or a nonstop block of up to 12 hours that ends by itself. Type how long, or type the time it should end.
+- **Time left at a glance.** In the menu bar and as a bar that empties.
+- **Breaks are real breaks.** Everything is open until the next round. You can turn that off in the settings.
+- **Pause when something comes up.** The time stops and everything is open. After 5 minutes the session continues by itself.
 - **Nothing gets lost.** Blocked apps are hidden, never quit. Documents, tabs and music stay as they are.
 - **Hard to end on impulse.** You have to hold a button for 5, 15, 30 or 60 seconds.
 - **Simple statistics.** Active focus time, finished rounds, and how often you tried to open a blocked app.
@@ -34,13 +37,13 @@ So far it has only been tested on macOS 27 with Apple silicon.
 
 - Open PDFs in Preview, not in the browser.
 - To keep a single website available, install it as an app (Safari: File > Add to Dock) and add that app to the list. The browser itself stays blocked.
-- The list and the settings are locked while a session is running.
-- Pomodoro time pauses while the Mac sleeps. A nonstop block keeps its end time.
-- After a restart, a saved session continues when Fokus opens. Turn on "Open at login" to make that automatic.
+- The list and the settings are locked while a session is running. The round button in the middle opens the allowed apps.
+- Pomodoro time pauses while the Mac sleeps. A nonstop block keeps its end time, except that a pause moves it back.
+- After a restart, a saved session continues when Fokus opens. Turn on "Open Fokus at login" to make that automatic.
 
 ## Statistics
 
-- **Focus time** counts focus phases while the Mac is awake. Breaks do not count.
+- **Focus time** counts focus phases while the Mac is awake. Breaks and pauses do not count.
 - **Active** is the part of it with keyboard or mouse input within the last 5 minutes. It shows presence, not the quality of your work.
 - **Attempts to leave** count each switch to a blocked app during focus, at most one every 3 seconds.
 
@@ -67,7 +70,7 @@ Fokus helps against habit, not against determination. It does not stop:
 | `Sources/Fokus` | Menu bar app |
 | `Sources/DummyApp`, `Sources/BlockTest` | Test of the block with a harmless app |
 
-Debug builds only ever block the dummy app.
+Debug builds only ever block the dummy app. The app icon and the pictures above are drawn by the app itself, with `Fokus --icon <folder>` and `Fokus --render <folder>`.
 
 ## License
 

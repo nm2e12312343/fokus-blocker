@@ -28,12 +28,45 @@ var attempts = 0
 NSApplication.shared.setActivationPolicy(.accessory)
 let home = NSWorkspace.shared.urlForApplication(withBundleIdentifier: AllowList.claudeID)
     ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: AllowList.finderID)!
-let blocker = AppBlocker(isAllowed: { $0 != dummyID }, goBack: { open(home) },
+let blocker = AppBlocker(isAllowed: { $0 != dummyID }, goBack: { open($0?.bundleURL ?? home) },
                          onAttempt: { _ in attempts += 1 })
 let timer = Timer(timeInterval: 0.5, repeats: true) { _ in MainActor.assumeIsolated { blocker.enforce() } }
 RunLoop.main.add(timer, forMode: .common)
 
+/// Clicks "Back to work" on the first curtain window.
+@MainActor func clickCurtainButton() {
+    guard let panel = NSApp.windows.first(where: { $0.isVisible && $0.frame == NSScreen.screens.first?.frame }) else { return }
+    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+        let e = NSEvent.mouseEvent(with: type, location: NSPoint(x: panel.frame.width / 2, y: panel.frame.height / 2 - 75),
+                                   modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                   windowNumber: panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        panel.sendEvent(e)
+        wait(0.05)
+    }
+}
+/// The app keeps pushing forward during the click, so only the button can remove the curtain.
+@MainActor func testButton() {
+    open(dummyURL, ["--stubborn"]); wait(1.5)
+    blocker.start(); wait(2.5)
+    var staysUp = blocker.isCurtainVisible
+    for _ in 0..<20 { wait(0.05); staysUp = staysUp && blocker.isCurtainVisible }
+    check("curtain stays up without a click", staysUp)
+    clickCurtainButton()
+    var delay = 0.0
+    while blocker.isCurtainVisible && delay < 1 { wait(0.02); delay += 0.02 }
+    check("Back to work removes the curtain at once (\(Int(delay * 1000)) ms)", delay < 0.5)
+    blocker.stop(); quitDummy()
+}
+if CommandLine.arguments.contains("--button-only") {
+    testButton()
+    exit(failures == 0 ? 0 : 1)
+}
 open(dummyURL); wait(2.5)
+if dummy()?.isHidden == true {
+    print("Something else hides the dummy. End the running Fokus session first.")
+    quitDummy()
+    exit(2)
+}
 check("visible without a block", dummy()?.isHidden == false)
 blocker.start(); wait(3.5)
 check("starting does not count as an attempt", attempts == 0)
@@ -61,5 +94,7 @@ check("stubborn app gets the curtain", sawCurtain)
 blocker.stop()
 check("curtain is gone after the block", !blocker.isCurtainVisible)
 quitDummy()
+
+testButton()
 print("Failures:", failures)
 exit(failures == 0 ? 0 : 1)

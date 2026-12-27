@@ -21,7 +21,7 @@ public enum Plan: Codable, Equatable, Sendable {
 
 /// A running session.
 public struct Session: Codable, Sendable {
-    public enum Event: Sendable { case phaseChanged, finished }
+    public enum Event: Sendable { case phaseChanged, finished, pauseEnded }
 
     public let plan: Plan
     public private(set) var phase = Phase.focus
@@ -29,6 +29,10 @@ public struct Session: Codable, Sendable {
     /// When the current phase ends.
     public private(set) var end: Date
     private var lastTick: Date
+    /// When a pause ends by itself. Nil while the time runs.
+    public private(set) var pauseEnd: Date?
+    public static let longestPause: TimeInterval = 5 * 60
+    public var isPaused: Bool { pauseEnd != nil }
 
     public init(plan: Plan, start: Date) {
         self.plan = plan
@@ -42,10 +46,25 @@ public struct Session: Codable, Sendable {
         return plan.focusLength
     }
 
+    /// Stops the time during focus, for at most 5 minutes.
+    public mutating func pause(_ now: Date) {
+        guard phase == .focus, !isPaused else { return }
+        lastTick = now
+        pauseEnd = now + Self.longestPause
+    }
+
+    /// Lets the time run again. The end moves back by the length of the pause.
+    public mutating func resume(_ now: Date) {
+        guard isPaused else { return }
+        end += now.timeIntervalSince(lastTick)
+        lastTick = now
+        pauseEnd = nil
+    }
+
     /// Whether a session saved before a crash or force quit should continue.
-    /// A fixed block continues until its end time, Pomodoro only within 30 minutes.
+    /// A fixed block continues until its end time, Pomodoro and pauses only within 30 minutes.
     public func canResume(_ now: Date) -> Bool {
-        if case .block = plan { return now < end }
+        if case .block = plan, !isPaused { return now < end }
         return now.timeIntervalSince(lastTick) < 30 * 60
     }
 
@@ -58,6 +77,14 @@ public struct Session: Codable, Sendable {
     public mutating func tick(_ now: Date) -> Event? {
         let gap = now.timeIntervalSince(lastTick)
         lastTick = now
+        if let pauseEnd {
+            end += gap
+            // Setting the clock back does not make the pause longer.
+            if gap < 0 { self.pauseEnd = pauseEnd + gap }
+            guard now >= pauseEnd else { return nil }
+            self.pauseEnd = nil
+            return .pauseEnded
+        }
         if case .pomodoro = plan, gap > 30 { end += gap }
         if gap < 0 { end += gap }
         guard now >= end else { return nil }

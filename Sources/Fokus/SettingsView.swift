@@ -6,29 +6,45 @@ struct SettingsView: View {
     @ObservedObject var model: FocusModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 4) {
-                HeaderButton(symbol: "chevron.left", label: "Back") { model.page = .setup }
-                Text("Settings").font(.title2.weight(.bold))
-            }
-            Card {
-                Picker("Hold to end a session", selection: $model.holdSeconds) {
-                    ForEach(FocusModel.holdChoices, id: \.self) { Text("\($0) s").tag($0) }
+        VStack(spacing: 14) {
+            PageHeader(title: "Settings") { model.page = .setup }
+            RowGroup {
+                toggle("Open apps in breaks and pauses", $model.openBreaks)
+                toggle("Sound at the end of a phase", $model.sounds)
+                toggle("Open Fokus at login", loginItem)
+                Row(isLast: true) {
+                    Text("Hold to end").frame(maxWidth: .infinity, alignment: .leading)
+                    Menu {
+                        Picker("Hold to end", selection: $model.holdSeconds) {
+                            ForEach(FocusModel.holdChoices, id: \.self) { Text("\($0) seconds").tag($0) }
+                        }
+                        .pickerStyle(.inline).labelsHidden()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text("\(model.holdSeconds) seconds")
+                            Image(systemName: "chevron.up.chevron.down").font(.system(size: 10, weight: .medium))
+                        }
+                        .foregroundStyle(.secondary).contentShape(Rectangle())
+                    }
+                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
                 }
-                Text("Longer makes it harder to give in.").font(.caption).foregroundStyle(.secondary)
             }
-            Card {
-                row("Allow everything during breaks", $model.openBreaks)
-                row("Play sounds", $model.sounds)
-                row("Open at login", loginItem)
+            RowGroup {
+                Row(isLast: true) {
+                    Button { NSApp.terminate(nil) } label: {
+                        Text("Quit Fokus").frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
             }
-            Button("Quit Fokus") { NSApp.terminate(nil) }.controlSize(.small)
         }
     }
 
-    private func row(_ title: String, _ isOn: Binding<Bool>) -> some View {
-        Toggle(isOn: isOn) { Text(title).frame(maxWidth: .infinity, alignment: .leading) }
-            .toggleStyle(.switch).controlSize(.small)
+    private func toggle(_ title: String, _ isOn: Binding<Bool>) -> some View {
+        Row {
+            Text(title).frame(maxWidth: .infinity, alignment: .leading)
+            Toggle(title, isOn: isOn).labelsHidden().toggleStyle(.switch).controlSize(.small)
+        }
     }
 
     /// Reads and changes the login item directly, so it always matches System Settings.

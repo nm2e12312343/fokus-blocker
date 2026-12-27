@@ -11,5 +11,6 @@ let package = Package(
         .executableTarget(name: "DummyApp"),
         .executableTarget(name: "BlockTest", dependencies: ["FocusCore", "Blocker"]),
         .testTarget(name: "FocusCoreTests", dependencies: ["FocusCore"]),
+        .testTarget(name: "BlockerTests", dependencies: ["Blocker"]),
     ]
 )

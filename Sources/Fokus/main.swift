@@ -15,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let popover = NSPopover()
     private var item: NSStatusItem!
     private var subscription: AnyCancellable?
+    private var shownState: String?
 
     func applicationDidFinishLaunching(_ n: Notification) {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -47,21 +48,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func show() {
         guard let button = item.button, !popover.isShown else { return }
+        if model.session != nil { model.page = .setup }
         NSApp.activate()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
     }
 
-    /// Shows symbol and remaining time in the menu bar.
+    /// Shows symbol and remaining time. Skips redrawing when nothing visible changed.
     private func updateItem() {
-        let symbol: String
-        switch model.session?.phase {
-        case .none: symbol = "timer"
-        case .focus: symbol = "lock.fill"
-        case .rest: symbol = "cup.and.saucer.fill"
+        let session = model.session
+        let symbol = switch session?.phase {
+        case _ where session?.isPaused == true: "pause.fill"
+        case .none: "timer"
+        case .focus: "lock.fill"
+        case .rest: "cup.and.saucer.fill"
         }
+        let text = session == nil ? "" : " " + menuBarText(model.remaining)
+        guard symbol + text != shownState else { return }
+        shownState = symbol + text
+        item.button?.title = text
         item.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Fokus")
-        item.button?.title = model.session == nil ? "" : " " + timeText(model.remaining)
+        item.button?.toolTip = session.map { $0.isPaused ? "Paused" : "\($0.phase == .focus ? "Focus" : "Break") until \(clock($0.end))" } ?? "Fokus"
     }
 }
 
@@ -69,6 +76,7 @@ let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 #if DEBUG
 if let i = CommandLine.arguments.firstIndex(of: "--render") { renderImages(to: CommandLine.arguments[i + 1]) }
+if let i = CommandLine.arguments.firstIndex(of: "--icon") { renderIcon(to: CommandLine.arguments[i + 1]) }
 if CommandLine.arguments.contains("--self-test") { selfTest() }
 #endif
 let delegate = AppDelegate()
