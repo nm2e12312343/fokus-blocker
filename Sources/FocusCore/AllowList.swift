@@ -17,7 +17,9 @@ public struct AllowList: Sendable {
     public static let suggested = [
         AllowedApp(id: "com.apple.Preview", name: "Preview"),
         AllowedApp(id: "com.openai.codex", name: "ChatGPT"),
-        AllowedApp(id: "ai.perplexity.mac", name: "Perplexity"),
+        AllowedApp(id: "com.openai.chat", name: "ChatGPT"), // Older versions
+        AllowedApp(id: "net.ankiweb.launcher", name: "Anki"),
+        AllowedApp(id: "net.ankiweb.dtop", name: "Anki"), // Older versions
     ]
     public private(set) var apps: [AllowedApp]
 

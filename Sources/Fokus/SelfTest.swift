@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import Blocker
 import FocusCore
 import SwiftUI
 
@@ -41,7 +42,7 @@ func renderImages(to folder: String) -> Never {
         while now < start + seconds { now += 10; _ = session.tick(now) }
         if paused { session.pause(now) }
         return AnyView(RunningView(session: session, now: now, openBreaks: true, holdSeconds: 5,
-                                   showApps: {}, togglePause: {}, stop: {}).padding(16).frame(width: FocusView.width).tint(.blue))
+                                   showApps: {}, togglePause: {}, restart: {}, repeatBreak: {}, stop: {}).padding(16).frame(width: FocusView.width).tint(.blue))
     }
     let views: [(String, AnyView)] = [
         ("setup", model { $0.mode = .hours }),
@@ -50,8 +51,10 @@ func renderImages(to folder: String) -> Never {
         ("invalid", model { $0.mode = .hours; $0.type("nonsense", in: .duration) }),
         ("running", running(.short, after: 400)),
         ("running-block", running(.hours(4), after: 1300)),
+        ("running-second", running(.long, after: 4200)),
         ("paused", running(.short, after: 400, paused: true)),
         ("break", running(.short, after: 1600)),
+        ("reminder", AnyView(ReminderPicture(timer: running(.long, after: 400)))),
         ("apps", model { $0.page = .apps }),
         ("apps-locked", AnyView(FocusView(model: {
             let m = FocusModel(store: freshStore(), testRule: { _ in true }) // Blocks nothing.
@@ -84,6 +87,21 @@ func renderImages(to folder: String) -> Never {
         }
     }
     exit(0)
+}
+
+/// A plain desktop with the red border, for the README.
+private struct ReminderPicture: View {
+    private struct Border: NSViewRepresentable {
+        func makeNSView(context: Context) -> IdleBorderView { IdleBorderView(frame: NSRect(x: 0, y: 0, width: 830, height: 440)) }
+        func updateNSView(_ view: IdleBorderView, context: Context) {}
+    }
+    let timer: AnyView
+    var body: some View {
+        timer.background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .frame(width: 830, height: 440)
+            .background(LinearGradient(colors: [Color(white: 0.5), Color(white: 0.34)], startPoint: .top, endPoint: .bottom))
+            .overlay { Border() }
+    }
 }
 
 /// Takes a picture of one of our own windows, the way the screen would show it. Needs no permission.
@@ -123,7 +141,9 @@ private func writePNG(_ image: CGImage?, to path: String) {
 func selfTest() -> Never {
     let store = freshStore()
     var idle = 0.0
-    let model = FocusModel(store: store, testRule: { $0 != "local.fokus.dummy" }, idleTime: { idle })
+    let border = IdleBorder(frames: { [NSRect(x: -9000, y: -9000, width: 400, height: 300),
+                                       NSRect(x: -8000, y: -9000, width: 300, height: 400)] })
+    let model = FocusModel(store: store, testRule: { $0 != "local.fokus.dummy" }, idleTime: { idle }, border: border)
     model.sounds = false // Tests run many short phases, so they stay silent.
     var failures = 0
 
@@ -183,6 +203,13 @@ func selfTest() -> Never {
     wait(0.8)
     check("resume continues where it stopped", model.session?.isPaused == false && model.isBlocking
         && model.remaining < frozen && frozen - model.remaining < 3)
+    let focusBefore = model.history.total(1, until: Date())
+    let round = Date()
+    press(x: 166, top: startButton)
+    check("reset button starts the round again", model.session?.phase == .focus && model.isBlocking
+        && (model.session?.end ?? round) >= round + 1500)
+    let focusAfter = model.history.total(1, until: Date())
+    check("reset keeps the focus time and adds no round", focusAfter.focus > focusBefore.focus && focusAfter.rounds == focusBefore.rounds)
     press(x: left, top: holdButton, duration: 2)
     check("holding 2 seconds does not end it", model.session != nil && model.isBlocking)
     press(x: left, top: holdButton, duration: 5.5)
@@ -239,6 +266,58 @@ func selfTest() -> Never {
         model.stop()
     }
 
+    model.start(.pomodoro(focus: 2, rest: 30))
+    wait(2.6)
+    let firstBreak = model.session?.end
+    fit()
+    press(x: 166, top: startButton)
+    check("reset button starts the break again", model.session?.phase == .rest && !model.isBlocking
+        && (model.session?.end ?? .distantPast) > (firstBreak ?? .distantFuture))
+    model.stop()
+    model.start(.pomodoro(focus: 3, rest: 1))
+    wait(4.8)
+    fit()
+    check("second round runs", model.session?.phase == .focus && model.session?.completedFocusPhases == 1)
+    press(x: 182, top: startButton, duration: 0.05)
+    check("missed break can be taken again", model.session?.phase == .rest && model.session?.completedFocusPhases == 1 && !model.isBlocking)
+    model.stop()
+
+    model.idleWarning = 1
+    idle = 600
+    model.start(.pomodoro(focus: 5, rest: 5))
+    wait(0.6)
+    check("no border right after the start", !border.isVisible)
+    wait(1.2)
+    check("border without input", border.isVisible && model.isBlocking)
+    idle = 0
+    wait(0.7)
+    check("border disappears with the first input", !border.isVisible)
+    idle = 600
+    wait(0.7)
+    check("border comes back", border.isVisible)
+    model.togglePause()
+    wait(1.6)
+    check("no border during a pause", !border.isVisible)
+    model.togglePause()
+    wait(1.7)
+    check("border after the pause", border.isVisible)
+    wait(2.2)
+    check("no border during a break", model.session?.phase == .rest && !border.isVisible)
+    model.stop()
+    model.idleWarning = 0
+    model.start(.short)
+    wait(1.7)
+    check("border can be turned off", !border.isVisible)
+    model.idleWarning = 1
+    wait(0.7)
+    model.stop()
+    check("no border after the session", !border.isVisible)
+    model.idleWarning = 600
+    idle = 0
+    check("all screens is the default", model.borderPlace == .all && border.place == .all)
+    model.borderPlace = .main
+    check("chosen screen reaches the border", border.place == .main)
+
     model.start(.hours(1))
     let end = model.session?.end
     let revived = FocusModel(store: store, testRule: { $0 != "local.fokus.dummy" })
@@ -273,7 +352,8 @@ func selfTest() -> Never {
     let reloaded = FocusModel(store: store)
     check("settings are saved", !reloaded.allowList.allows("com.apple.Preview") && reloaded.openBreaks
         && reloaded.mode == .hours && reloaded.blockLength() == 5400
-        && reloaded.holdSeconds == 15 && !reloaded.sounds)
+        && reloaded.holdSeconds == 15 && !reloaded.sounds && reloaded.idleWarning == 600
+        && reloaded.borderPlace == .main && reloaded.border.place == .main)
     UserDefaults().removePersistentDomain(forName: "local.fokus.development")
     print("Failures:", failures)
     exit(failures == 0 ? 0 : 1)

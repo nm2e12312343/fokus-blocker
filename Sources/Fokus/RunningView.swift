@@ -9,6 +9,8 @@ struct RunningView: View {
     let holdSeconds: Int
     let showApps: () -> Void
     let togglePause: () -> Void
+    let restart: () -> Void
+    let repeatBreak: () -> Void
     let stop: () -> Void
 
     private var isFocus: Bool { session.phase == .focus }
@@ -33,7 +35,16 @@ struct RunningView: View {
             HStack {
                 HoldButton(seconds: holdSeconds, action: stop)
                 Spacer()
-                SymbolButton(symbol: "square.grid.2x2", label: "Allowed apps", action: showApps)
+                HStack(spacing: 4) {
+                    SymbolButton(symbol: "square.grid.2x2", label: "Allowed apps", action: showApps)
+                    if !isBlock {
+                        SymbolButton(symbol: "arrow.counterclockwise",
+                                     label: isFocus ? "Restart this round" : "Restart the break", action: restart)
+                    }
+                    if session.canRepeatBreak {
+                        SymbolButton(symbol: "cup.and.saucer", label: "Take the last break again", action: repeatBreak)
+                    }
+                }
                 Spacer()
                 RoundButton(title: session.isPaused ? "Resume" : "Pause", isBlue: session.isPaused, action: togglePause)
                     .disabled(!isFocus)

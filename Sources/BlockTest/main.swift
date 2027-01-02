@@ -57,6 +57,40 @@ RunLoop.main.add(timer, forMode: .common)
     check("Back to work removes the curtain at once (\(Int(delay * 1000)) ms)", delay < 0.5)
     blocker.stop(); quitDummy()
 }
+/// Shows the idle border on the real screens for a few seconds.
+@MainActor func testBorder() {
+    let before = front(), border = IdleBorder(), screens = NSScreen.screens
+    let top = screens[0].frame.maxY
+    /// Frames of our own windows, as the window server reports them.
+    func shown() -> [NSRect] {
+        let list = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
+        return list.filter { $0[kCGWindowOwnerPID as String] as? Int32 == getpid() }.compactMap {
+            guard let b = $0[kCGWindowBounds as String] as? [String: CGFloat] else { return nil }
+            return NSRect(x: b["X"]!, y: top - b["Y"]! - b["Height"]!, width: b["Width"]!, height: b["Height"]!)
+        }
+    }
+    border.show(true); wait(5)
+    if CommandLine.arguments.contains("--border-only") {
+        print("screens:", screens.map(\.frame)); print("windows:", shown()); print("wanted: ", NSApp.windows.filter(\.isVisible).map { ($0.frame, $0.screen?.frame ?? .zero, $0.isOnActiveSpace, $0.occlusionState.contains(.visible)) })
+    }
+    check("border on all screens in the right place", Set(shown().map(NSStringFromRect)) == Set(screens.map { NSStringFromRect($0.frame) }))
+    border.show(false); wait(0.3)
+    border.place = .pointer
+    border.show(true); wait(1)
+    let pointer = NSEvent.mouseLocation
+    check("border only on the screen with the pointer", shown().count == 1 && NSMouseInRect(pointer, shown()[0], false))
+    border.show(false); wait(0.3)
+    border.place = .main
+    border.show(true); wait(1)
+    check("border only on the main screen", shown() == [screens[0].frame])
+    check("border leaves the active app alone", front() == before && !NSApp.isActive)
+    border.show(false); wait(0.3)
+    check("border is gone", shown().isEmpty)
+}
+if CommandLine.arguments.contains("--border-only") {
+    testBorder()
+    exit(failures == 0 ? 0 : 1)
+}
 if CommandLine.arguments.contains("--button-only") {
     testButton()
     exit(failures == 0 ? 0 : 1)
@@ -96,5 +130,6 @@ check("curtain is gone after the block", !blocker.isCurtainVisible)
 quitDummy()
 
 testButton()
+testBorder()
 print("Failures:", failures)
 exit(failures == 0 ? 0 : 1)

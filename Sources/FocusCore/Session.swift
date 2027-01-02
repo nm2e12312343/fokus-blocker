@@ -61,6 +61,24 @@ public struct Session: Codable, Sendable {
         pauseEnd = nil
     }
 
+    /// Starts the current round or break from the beginning. A nonstop block keeps its end time.
+    public mutating func restartPhase(_ now: Date) {
+        guard case .pomodoro = plan else { return }
+        pauseEnd = nil
+        lastTick = now
+        end = now + phaseLength
+    }
+
+    /// Whether there was a break that could be taken again.
+    public var canRepeatBreak: Bool { phase == .focus && completedFocusPhases > 0 }
+
+    /// Goes back to the last break, for anyone who worked through it. The round stays the same.
+    public mutating func repeatBreak(_ now: Date) {
+        guard canRepeatBreak else { return }
+        phase = .rest
+        restartPhase(now)
+    }
+
     /// Whether a session saved before a crash or force quit should continue.
     /// A fixed block continues until its end time, Pomodoro and pauses only within 30 minutes.
     public func canResume(_ now: Date) -> Bool {

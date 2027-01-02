@@ -14,7 +14,8 @@ struct FocusView: View {
             case (.apps, _): AppsView(model: model)
             case (_, let session?):
                 RunningView(session: session, now: session.end - model.remaining, openBreaks: model.openBreaks,
-                            holdSeconds: model.holdSeconds, showApps: { model.page = .apps }, togglePause: model.togglePause, stop: model.stop)
+                            holdSeconds: model.holdSeconds, showApps: { model.page = .apps }, togglePause: model.togglePause,
+                            restart: model.restartPhase, repeatBreak: model.repeatBreak, stop: model.stop)
             case (.settings, nil): SettingsView(model: model)
             case (.stats, nil): StatsView(model: model)
             case (.setup, nil): SetupView(model: model)

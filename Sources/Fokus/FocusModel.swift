@@ -21,15 +21,24 @@ final class FocusModel: ObservableObject {
     /// Seconds the button must be held to end a session.
     @Published var holdSeconds: Int { didSet { store.set(holdSeconds, forKey: "holdSeconds") } }
     @Published var sounds: Bool { didSet { store.set(!sounds, forKey: "muted") } }
+    /// Seconds without input until the red border appears. 0 turns it off.
+    @Published var idleWarning: TimeInterval { didSet { store.set(idleWarning, forKey: "idleWarning") } }
+    @Published var borderPlace: BorderPlace {
+        didSet { store.set(borderPlace.rawValue, forKey: "borderPlace"); border.place = borderPlace }
+    }
     @Published var page = Page.setup
     @Published var statsWeek = false
     @Published private(set) var history: History
     static let holdChoices = [5, 15, 30, 60]
+    static let idleChoices: [TimeInterval] = [0, 180, 300, 600]
 
     private let store: UserDefaults
     private let watchdog = Watchdog()
     private var lastSave = Date.distantPast
     private var lastTick = Date()
+    /// Since when the current focus runs without interruption. Time away during a break does not count as idle.
+    private var focusSince = Date()
+    let border: IdleBorder
     /// Seconds since the last keyboard or mouse input. Needs no permission.
     private let idleTime: () -> TimeInterval
     private let testRule: ((String?) -> Bool)?
@@ -81,8 +90,9 @@ final class FocusModel: ObservableObject {
 
     /// `testRule` replaces the list in the self-test so no real apps get blocked.
     init(store: UserDefaults = .standard, testRule: ((String?) -> Bool)? = nil,
-         idleTime: @escaping () -> TimeInterval = secondsSinceInput) {
+         idleTime: @escaping () -> TimeInterval = secondsSinceInput, border: IdleBorder? = nil) {
         self.store = store
+        self.border = border ?? IdleBorder()
         self.idleTime = idleTime
         history = store.data(forKey: "history").flatMap { try? JSONDecoder().decode(History.self, from: $0) } ?? History()
         self.testRule = testRule
@@ -92,9 +102,13 @@ final class FocusModel: ObservableObject {
         openBreaks = store.object(forKey: "openBreaks") as? Bool ?? true
         let savedHold = store.integer(forKey: "holdSeconds")
         holdSeconds = Self.holdChoices.contains(savedHold) ? savedHold : 5
+        let savedIdle = store.object(forKey: "idleWarning") as? TimeInterval
+        idleWarning = savedIdle.flatMap { Self.idleChoices.contains($0) ? $0 : nil } ?? 300
+        borderPlace = store.string(forKey: "borderPlace").flatMap(BorderPlace.init) ?? .all
         sounds = !store.bool(forKey: "muted")
         let saved = store.data(forKey: "allowedApps").flatMap { try? JSONDecoder().decode([AllowedApp].self, from: $0) }
         allowList = AllowList(apps: saved ?? AllowList.suggested.filter { appURL($0.id) != nil })
+        self.border.place = borderPlace
     }
 
     /// Starts a session and blocks immediately.
@@ -111,6 +125,7 @@ final class FocusModel: ObservableObject {
         guard session == nil else { return }
         page = .setup
         lastTick = Date()
+        focusSince = Date()
         session = new
         remaining = new.remaining(Date())
         saveSession()
@@ -131,6 +146,7 @@ final class FocusModel: ObservableObject {
         timer?.invalidate()
         timer = nil
         blocker.stop()
+        border.show(false)
         activity.map(ProcessInfo.processInfo.endActivity)
         activity = nil
         watchdog.stop()
@@ -153,8 +169,10 @@ final class FocusModel: ObservableObject {
         guard var s = session else { return }
         let now = Date()
         if s.phase == .focus && !s.isPaused { history.addTime(now.timeIntervalSince(lastTick), idle: idleTime(), at: now) }
+        if now.timeIntervalSince(lastTick) > 30 { focusSince = now } // The Mac was asleep.
         lastTick = now
         let event = s.tick(now)
+        if event != nil { focusSince = now }
         if event == .finished || (event == .phaseChanged && s.phase == .rest) { history.addRound(at: now) }
         if event == .finished {
             play("Glass")
@@ -166,6 +184,13 @@ final class FocusModel: ObservableObject {
         if event == .phaseChanged { play(s.phase == .rest ? "Glass" : "Ping") }
         if event != nil || now.timeIntervalSince(lastSave) > 5 { saveSession() }
         updateBlock()
+        border.show(isIdle(now))
+    }
+
+    /// Whether the border is due: focus is running, but nobody touched the keyboard or mouse for a while.
+    private func isIdle(_ now: Date) -> Bool {
+        guard idleWarning > 0, let session, session.phase == .focus, !session.isPaused else { return false }
+        return min(idleTime(), now.timeIntervalSince(focusSince)) >= idleWarning
     }
 
     /// Blocks during focus. Breaks and pauses are open, unless the user turned that off.
@@ -181,15 +206,26 @@ final class FocusModel: ObservableObject {
     }
 
     /// Stops the time, or lets it run again.
-    func togglePause() {
-        guard var s = session, s.phase == .focus else { return }
+    func togglePause() { change { $0.isPaused ? $0.resume($1) : $0.pause($1) } }
+
+    /// Starts the current round or break from the beginning. Focus time so far stays in the statistics.
+    func restartPhase() { change { $0.restartPhase($1) } }
+
+    /// Goes back to a break that was worked through.
+    func repeatBreak() { change { $0.repeatBreak($1) } }
+
+    /// Counts the time so far, then changes the running session.
+    private func change(_ edit: (inout Session, Date) -> Void) {
         tick()
-        s = session ?? s
-        s.isPaused ? s.resume(Date()) : s.pause(Date())
-        guard session != nil else { return }
+        guard var s = session else { return }
+        let now = Date()
+        edit(&s, now)
         session = s
+        remaining = s.remaining(now)
+        focusSince = now
         saveSession()
         updateBlock()
+        border.show(false)
     }
 
     private func play(_ sound: String) { if sounds { NSSound(named: sound)?.play() } }
